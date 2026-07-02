@@ -1,0 +1,7 @@
+ramanspy
+tensorflow
+numpy
+scipy
+scikit-learn
+matplotlib
+tifffile
