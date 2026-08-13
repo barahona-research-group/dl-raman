@@ -548,7 +548,7 @@ HTML = r"""<!doctype html>
     <header>
       <div>
         <h1>Deep Learning-Enhanced Raman Microspectroscopy</h1>
-        <div class="sub">Analyze Raman imaging data using the pipeline described in Georgiev et al., Science Advances (accepted).</div>
+        <div class="sub">Analyze Raman imaging data using the pipeline described in <a href="https://doi.org/10.1126/sciadv.aec5080" target="_blank" rel="noopener noreferrer">Georgiev et al., Science Advances, 2026</a>.</div>
       </div>
       <div id="status" class="status"><span class="dot"></span><span>Idle</span></div>
     </header>

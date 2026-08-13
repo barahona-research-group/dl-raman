@@ -1,6 +1,6 @@
 # 🔬 Deep Learning-Enhanced Raman Microspectroscopy
 
-This repository provides an implementation of the Raman imaging pipeline described in Georgiev et al., Science Advances (accepted).
+This repository provides an implementation of the Raman imaging pipeline described in [Georgiev et al., Science Advances, 2026](https://doi.org/10.1126/sciadv.aec5080).
 
 ⚡ **Purpose:** Extract chemical components and their spatial maps from hyperspectral Raman imaging data.  
 
@@ -217,7 +217,8 @@ This repository provides an implementation of the analysis pipeline described in
 
 > 📌 **Label-free biochemical imaging and timepoint analysis of neural organoids via deep learning-enhanced Raman microspectroscopy.**  
 > Dimitar Georgiev, Ruoxiao Xie, Daniel Reumann, Xiaoyu Zhao, Álvaro Fernández-Galiana, Mauricio Barahona, Molly M. Stevens.  
-> Science Advances (accepted).  
+> Science Advances, 12(33), eaec5080, 2026.
+> https://doi.org/10.1126/sciadv.aec5080
 > [![](https://img.shields.io/badge/GitHub-Repo-blue?style=flat&logo=github)](https://github.com/barahona-research-group/dl-raman)
 
 This work builds upon our previous research:
