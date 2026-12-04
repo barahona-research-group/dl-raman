@@ -228,6 +228,13 @@ deactivate
 
 ---
 
+### Versions
+
+- [Latest release](https://github.com/barahona-research-group/dl-raman/releases/latest)
+- [Paper version (v1.0.0)](https://github.com/barahona-research-group/dl-raman/releases/tag/v1.0.0)
+
+---
+
 ### Related Publications
 
 This repository provides an implementation of the analysis pipeline described in:
