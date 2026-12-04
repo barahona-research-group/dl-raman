@@ -44,53 +44,52 @@ def save_rp_object(spectral_container, caption, *, folder=None):
     np.savetxt(f'{caption}_spectral_axis.txt', spectral_container.spectral_axis)
 
 
-def save_results(abundance_maps, endmembers, x_axis, *, save_to):
+def save_results(abundance_maps, endmembers, x_axis, *, save_to, save_shared=True):
     os.makedirs(save_to, exist_ok=True)
     
-    # save x-axis
-    np.savetxt(os.path.join(save_to, 'wavenumber_axis.txt'), x_axis)
-    
-    # save endmembers
-    np.savetxt(os.path.join(save_to, 'endmembers.txt'), endmembers)
+    if save_shared:
+        np.savetxt(os.path.join(save_to, 'wavenumber_axis.txt'), x_axis)
+        np.savetxt(os.path.join(save_to, 'endmembers.txt'), endmembers)
 
     # save abundances
-    abundance_array = np.array(abundance_maps)
+    abundance_array = np.asarray(abundance_maps)
     abundance_array = np.moveaxis(abundance_array, -1, 0) if len(abundance_array.shape) > 3 else abundance_array # TZCYX order
     tifffile.imwrite(os.path.join(save_to, 'abundances.tiff'), abundance_array)
 
 
-def plot_results(abundance_maps, endmembers, spectral_axis, *, cmap='gray', save_to=None, show_plot=True):
-    abundance_array = np.array(abundance_maps)
+def plot_results(abundance_maps, endmembers, spectral_axis, *, cmap='gray', save_to=None, show_plot=True, dpi=600, include_endmembers=True):
+    abundance_array = np.asarray(abundance_maps)
 
     if len(abundance_array.shape) == 3:
         abundance_array = abundance_array[..., np.newaxis]
 
-    endmember_array = [rp.Spectrum(endmember, spectral_axis) for endmember in endmembers]
-
     # Plot the abundance maps
-    fig, axs = plt.subplots(abundance_array.shape[-1], len(endmember_array), figsize=(1.75 * len(endmember_array), 2*abundance_array.shape[-1]), sharey=True)
+    fig, axs = plt.subplots(abundance_array.shape[-1], len(endmembers), figsize=(1.75 * len(endmembers), 2*abundance_array.shape[-1]), sharey=True, squeeze=False)
     for j in range(abundance_array.shape[-1]):
-        if abundance_array.shape[-1] == 1:
-            axs = [axs]
         for i, ax in enumerate(axs[j]):
             ax.imshow(abundance_array[i, :, :, j], cmap=cmap)
             ax.set_axis_off()
     
     if save_to is not None:
         os.makedirs(save_to, exist_ok=True)
-        fig.savefig(os.path.join(save_to, 'abundances.png'), dpi=600)
+        fig.savefig(os.path.join(save_to, 'abundances.png'), dpi=dpi)
         
     if show_plot:
         plt.show()
     else:
         plt.close(fig)
 
-    # Plot the endmembers
-    plt.figure(figsize=(8, 4))
+    if include_endmembers:
+        plot_endmembers(endmembers, spectral_axis, save_to=save_to, show_plot=show_plot, dpi=dpi)
+
+
+def plot_endmembers(endmembers, spectral_axis, *, save_to=None, show_plot=False, dpi=150):
+    endmember_array = [rp.Spectrum(endmember, spectral_axis) for endmember in endmembers]
     ax = rp.plot.spectra(endmember_array, title='Endmembers', color='gray', plot_type='single stacked')
     
     if save_to is not None:
-        ax.get_figure().savefig(os.path.join(save_to, 'endmembers.png'), dpi=600)
+        os.makedirs(save_to, exist_ok=True)
+        ax.get_figure().savefig(os.path.join(save_to, 'endmembers.png'), dpi=dpi)
         
     endmember_fig = ax.get_figure()
     if show_plot:
@@ -132,6 +131,9 @@ def pca_explained_variance_plot(data, n_components=None, save_path=None, show_pl
     pca = PCA(n_components=n_components)
     pca.fit(data)
     explained_variance_ratio = pca.explained_variance_ratio_
+
+    if save_path is None and not show_plot:
+        return pca, explained_variance_ratio
 
     # Create the plot
     fig, ax = plt.subplots(figsize=(12, 6))
