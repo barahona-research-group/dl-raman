@@ -4,24 +4,15 @@ This repository provides an implementation of the Raman imaging pipeline describ
 
 ⚡ **Purpose:** Extract chemical components and their spatial maps from hyperspectral Raman imaging data.  
 
-💡 **How:** Using blind, unsupervised hyperspectral unmixing via physics-constrained autoencoder neural networks.  
+💡 **How:** Blind, unsupervised hyperspectral unmixing using physics-constrained autoencoder neural networks or VCA followed by nonnegative least squares (NNLS).  
 
-🚀 **Quick Start:** Install locally and use the provided [GUI](#option-2-run-locally-via-guicli-recommended) or [CLI](#option-2-run-locally-via-guicli-recommended) tools (recommended), or run on [Google Colab](#option-1-run-on-google-colab).
+🚀 **Quick Start:** Follow the installation steps below, then run the [GUI](#option-a-run-via-gui) or [CLI](#option-b-run-via-cli).
 
-
----
-
-### Option 1: Run on Google Colab
-
-The fastest way to explore the workflow is the **standalone Colab notebook**:
-
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/barahona-research-group/dl-raman/blob/main/colab/Deep_learning_enhanced_Raman_microspectroscopy.ipynb)
-
-⚠️ **Note:** Uploading large files in Google Colab can be slow and unreliable. For large datasets (e.g. >500 MB–1 GB), we recommend running the pipeline locally using the provided [GUI](#option-2-run-locally-via-guicli-recommended) or [CLI](#option-2-run-locally-via-guicli-recommended) tools.
 
 ---
 
-### Option 2: Run locally via GUI/CLI (recommended)
+### Run locally
+
 ⚠️ **Note:** Requires Python. All processing is performed locally, so your data remains on your machine.
 
 ![GUI screenshot](gui.png)
@@ -113,11 +104,19 @@ python gui.py
 
 This starts a local server and opens the interface in your browser. Use **Select Files** to choose one or more files, adjust the analysis parameters and run the pipeline.
 
-The GUI supports WITec `.mat`, Renishaw `.wdf` and RamanSPy `.pkl` files.
+Choose **Neural network** (default) for autoencoder unmixing, or **VCA + NNLS** to extract endmembers with VCA and fit nonnegative abundances without neural-network training.
 
-<details>
-<summary><strong>Option B: Run via CLI</strong></summary>
-<br>
+Under **Advanced**, **Include PCA analysis** is unchecked by default. Enable it to compute PCA explained variance; a plot is also saved when plots are enabled.
+
+The GUI supports WITec (`.mat`), Leica CRS (`.lif`, `.ome.tif`, `.ome.tiff`), Renishaw (`.wdf`), and RamanSPy (`.pkl`) files.
+
+**Select Files** opens a standard file picker on macOS, Windows and Linux. Select multiple files at once, or click it again to add files from another location. Duplicate files are ignored.
+
+For Leica SRS/CARS files, wavelength scans and the fixed laser line are read from metadata and converted to Raman shift automatically. Each acquisition appears as a separate scan row. For 3D data, each Z layer appears separately, matching the WITec layer-file workflow. Remove unwanted scans/layers with the **×** button before running; ordinary single-wavelength images are excluded. Results are saved separately for each selected row, with the acquisition name and Z index in the output folder name. Scans loaded together must have matching Raman shift axes.
+
+Leica OME-TIFF exports can store the wavelength/laser metadata in private TIFF tag 65000, or explicit Raman shifts as a `wavenumbers_cm1` array in the OME Image Description JSON (with spectral channels on the C axis). Both are read automatically. Selected TIFF Z layers are read separately without loading the whole volume. Entirely NaN spectra on stitched canvases are excluded from preprocessing, normalization, PCA and unmixing; their abundance pixels remain NaN. Measured zeros are kept. Scans with multiple detector channels or time points must be exported separately. Loading does not perform CARS phase retrieval or instrument corrections. The default preprocessing is intended for spontaneous Raman; SRS/CARS may require different preprocessing. **Skip preprocessing** bypasses that preset while retaining global vector normalization across all selected spectra.
+
+#### Option B: Run via CLI
 
 You can also run the pipeline from the command line using the provided command line interface (CLI):
 
@@ -134,7 +133,13 @@ python analyse.py "path/to/data folder"
 
 #### CLI Input
 
-Supported files include `.npy`, `.tif`/`.tiff`, RamanSPy `.pkl`, WITec `.mat` and Renishaw `.wdf`. At least one input must be Raman imaging data, with shape `(x, y, lambda)` for 2D images or `(x, y, z, lambda)` for 3D volumes. Optional reference spectra can be included as single spectra `(lambda)` or spectral tables `(spectra, lambda)`. For `.npy` and `.tif`/`.tiff` inputs, the spectral dimension must be last.
+Supported files include `.npy`, `.tif`/`.tiff` (including Leica OME-TIFF), Leica `.lif`, RamanSPy `.pkl`, WITec `.mat` and Renishaw `.wdf`. At least one input must be Raman imaging data, with shape `(x, y, lambda)` for 2D images or `(x, y, z, lambda)` for 3D volumes. Optional reference spectra can be included as single spectra `(lambda)` or spectral tables `(spectra, lambda)`. For `.npy` and generic non-OME `.tif`/`.tiff` inputs, the spectral dimension must be last. Leica axes are arranged automatically from metadata.
+
+For a LIF containing several scans, select one by its name or original 1-based series index:
+
+```bash
+python analyse.py "path/to/scan.lif" --leica-series Series001 --skip-preprocessing
+```
 
 If a folder is provided, it is searched recursively for supported files. 
 
@@ -147,6 +152,14 @@ Common settings can be changed from the command line:
 ```bash
 python analyse.py "path/to/data folder" --num-endmembers 10 --epochs 20 --batch-size 64 --output-dir "path/to/results"
 ```
+
+To use VCA + NNLS instead of the neural network:
+
+```bash
+python analyse.py "path/to/data folder" --method vca-nnls --num-endmembers 10
+```
+
+PCA explained-variance analysis is enabled by default in the CLI. Add `--skip-pca` to skip it.
 
 To also save parsed raw data and preprocessed spectra:
 
@@ -164,34 +177,38 @@ python analyse.py --help
 
 By default, results are saved in a new folder next to `analyse.py`. The folder name uses `--experiment-name` (`experiment` by default) plus a timestamp, for example `experiment_20260618_153000`. Use `--output-dir` to choose where this results folder is created.
 
-Outputs include PCA plots, unmixing results, saved figures and `params.json`. Spatial abundance maps are saved for imaging inputs.
+Outputs include unmixing results and `params.json`, with figures and PCA results according to the selected options. Spatial abundance maps are saved for imaging inputs.
 
 #### CLI Wavenumber Axis
 
-RamanSPy `.pkl`, WITec `.mat` and Renishaw `.wdf` files should include a wavenumber axis that is parsed automatically. For `.npy` or `.tif`/`.tiff` files, provide a plain text file containing the wavenumber axis:
+RamanSPy `.pkl`, WITec `.mat`, Renishaw `.wdf` and supported Leica files include metadata used to parse the wavenumber axis automatically. For `.npy` or generic non-OME `.tif`/`.tiff` files, provide a plain text file containing the wavenumber axis:
 
 ```bash
 python analyse.py "path/to/data folder" --axis "path/to/wavenumber axis.txt"
 ```
 
 If `--axis` is supplied, it is validated against each loaded dataset and used as the shared spectral axis. Reference spectra must use the same spectral axis as the imaging data.
-</details>
 
 <details>
 <summary><strong>Preprocessing Pipeline</strong></summary>
 <br>
 
-Preprocessing is always run before PCA and unmixing. The default preprocessing steps are defined in `src/preprocessing.py`:
+Above **Advanced**, click **Settings…** beside **Skip preprocessing** to enable or disable individual stages and adjust their main parameters. Changes apply to every selected scan. **Reset defaults** restores the original stage settings; **Cancel** discards edits. A **Custom** indicator appears when you change the defaults.
+
+The algorithms and their order stay fixed. The default stages are:
 
 ```python
 rp.preprocessing.misc.Cropper(region=(300, None))
 rp.preprocessing.despike.WhitakerHayes(kernel_size=3, threshold=6)
 rp.preprocessing.denoise.Whittaker(lam=1e3, d=3)
 rp.preprocessing.baseline.ASLS(lam=1e5)
-rp.preprocessing.normalise.Vector(pixelwise=False)
 ```
 
-To customize preprocessing, edit the `PREPROCESSING_PIPELINE` object in `src/preprocessing.py` before running the analysis.
+You can change crop bounds (leave either bound blank for the full available range), spike threshold and kernel size, smoothing strength, and baseline strength. Other algorithm parameters retain their defaults.
+
+Global vector normalization is always applied after the enabled stages: every spectrum is divided by the largest L2 spectrum norm across all selected scans, Z layers and reference spectra. This uses one shared divisor, preserving their relative intensities. **Skip preprocessing** (CLI: `--skip-preprocessing`) bypasses all four stages and keeps this normalization. All-zero inputs remain zero.
+
+The applied settings are recorded as `preprocessing_settings` and the divisor as `global_normalisation_norm` in `params.json`. **Save preprocessed data** exports the spectra after global normalization.
 
 </details>
 

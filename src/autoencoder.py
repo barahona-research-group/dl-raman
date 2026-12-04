@@ -1,34 +1,16 @@
 import numpy as np
 import tensorflow as tf
-import scipy.linalg as splin
+import time
+from pathlib import Path
 
 from . import utils
+from . import losses
+from .vca import _vca
+from .spectral_data import measured_spectra, abundance_map
 
 
 def _soft_rectified_tanh(x, gamma=10.0):
     return (1 / gamma) * tf.math.log(1 + tf.math.exp(gamma * tf.keras.activations.tanh(x)))
-
-
-cos = tf.losses.CosineSimilarity()
-mse = tf.losses.MeanSquaredError()
-
-
-def SAD(y_true, y_pred):
-    sad_loss = tf.math.acos(-1*cos(y_true, y_pred))
-    
-    return sad_loss
-
-
-def MSE_SAD(beta1=0.5, beta2=1):
-
-    def mse_sad(y_true, y_pred):
-    
-        mse_loss = mse(y_true, y_pred)
-        sad_loss = tf.math.acos(-1*cos(y_true, y_pred))
-        
-        return beta1*mse_loss + beta2*sad_loss
-
-    return mse_sad
 
 
 class ConvUnmixingAEModel(tf.keras.Model):
@@ -69,12 +51,12 @@ class ConvUnmixingAEModel(tf.keras.Model):
         self.linear_decoder_layer = tf.keras.layers.Dense(input_dim, activation='linear', kernel_constraint=tf.keras.constraints.NonNeg(), use_bias=use_bias)
 
     
-    def _encode(self, input_x):
+    def _encode(self, input_x, training=None):
         x = tf.expand_dims(input_x, axis=-1)
 
         conv_outputs = []
         for conv_layer in self.conv_layers:
-            conv_outputs.append(conv_layer(x))
+            conv_outputs.append(conv_layer(x, training=training))
 
         x = self.concat(conv_outputs)
         x = self.linear_dim_reduce(x)
@@ -83,14 +65,14 @@ class ConvUnmixingAEModel(tf.keras.Model):
         
         # x = tf.keras.layers.Add()([input_x, x])
         
-        x = self.ffn_layers(x)
+        x = self.ffn_layers(x, training=training)
         
         x = self.bottleneck_layer(x)
 
         return x
 
     def predict_abundances(self, data):
-        return self._encode(data)
+        return self._encode(data, training=False)
 
     def _initialise_endmembers(self, endmembers):
         endmembers = np.array(endmembers)
@@ -104,20 +86,20 @@ class ConvUnmixingAEModel(tf.keras.Model):
     def _decode(self, x):
         return self.linear_decoder_layer(x)
 
-    def call(self, x):
-        z = self._encode(x)
+    def call(self, x, training=None):
+        z = self._encode(x, training=training)
         x_hat = self._decode(z)
 
         return x_hat
 
 
 class ConvUnmixingAE:
-    def apply(self, raman_objects, *, num_endmembers, use_bias=False, loss=SAD, batch_size=32, epochs=5, vca_init=False, seed=None, learning_rate=0.001, learning_rate_decay=False, verbose=0, return_endmember_init=False):
+    def apply(self, raman_objects, *, num_endmembers, use_bias=False, loss=losses.SAD, batch_size=32, epochs=5, vca_init=False, max_vca_spectra=100_000, seed=None, learning_rate=0.001, learning_rate_decay=False, verbose=0, return_endmember_init=False, inference_batch_size=256, model_path=None, checkpoint_path=None, progress=None, result_callback=None):
         if not isinstance(raman_objects, list):
             raman_objects = [raman_objects]
 
-        flat_spectral_data = [_as_2d_spectral_data(v.flat.spectral_data) for v in raman_objects]
-        spectral_data_concat = np.concatenate(flat_spectral_data)
+        flat_spectral_data = [measured_spectra(v) for v in raman_objects]
+        batches = _SpectralBatches(flat_spectral_data, batch_size, seed)
 
         input_dim = len(raman_objects[0].spectral_axis)
         
@@ -125,9 +107,16 @@ class ConvUnmixingAE:
 
         # create the model
         model = ConvUnmixingAEModel(input_dim, num_endmembers, use_bias=use_bias)
+        endmember_init = None
+
+        def report(message, current=None, total=None, *, log=True):
+            if log:
+                print(message, flush=True)
+            if progress is not None:
+                progress(message, current, total)
 
         if learning_rate_decay:
-            steps_per_epoch = len(spectral_data_concat) / batch_size
+            steps_per_epoch = len(batches)
             decay_epochs = 1
             learning_rate = tf.keras.optimizers.schedules.ExponentialDecay(
                 initial_learning_rate=learning_rate,
@@ -136,40 +125,74 @@ class ConvUnmixingAE:
                 staircase=True
             )
         
-        model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=learning_rate), loss=loss)
+        if not model_path:
+            model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=learning_rate), loss=loss)
 
-        if vca_init:
-            endmember_init = _vca(spectral_data_concat, num_endmembers)
+        if model_path:
+            report("Loading trained model; skipping training.")
+            model(tf.zeros((1, input_dim), dtype=tf.float32), training=False)
+            model.load_weights(str(model_path))
+        elif vca_init:
+            report("Initializing endmembers with VCA...")
+            total_spectra = int(batches.offsets[-1])
+            count = min(max_vca_spectra or total_spectra, total_spectra)
+            indices = np.sort(np.random.default_rng(seed).choice(total_spectra, count, replace=False))
+            vca_data = batches.take(indices)
+            if len(vca_data) < num_endmembers:
+                raise ValueError(
+                    "VCA initialization requires at least as many spectra as endmembers."
+                )
+            if len(vca_data) < total_spectra:
+                print(
+                    f"Using a seeded sample of {len(vca_data):,} out of "
+                    f"{total_spectra:,} spectra for VCA initialization."
+                )
+            endmember_init = _vca(vca_data, num_endmembers)
         
             model._initialise_endmembers(endmember_init)
+            del vca_data
         
-        # fit the model
-        model.fit(spectral_data_concat, spectral_data_concat, epochs=epochs, verbose=verbose, batch_size=batch_size, shuffle=True)
-
-        # model.summary()
+        if not model_path:
+            report(f"Preparing training: {batches.offsets[-1]:,} spectra, {len(batches):,} batches per epoch.")
+            callbacks = [_TrainingProgress(report, epochs, len(batches))] if progress else []
+            if checkpoint_path:
+                Path(checkpoint_path).parent.mkdir(parents=True, exist_ok=True)
+                callbacks.extend([
+                    tf.keras.callbacks.ModelCheckpoint(str(checkpoint_path), save_weights_only=True),
+                    tf.keras.callbacks.CSVLogger(str(Path(checkpoint_path).with_name("training.csv"))),
+                ])
+            model.fit(batches, epochs=epochs, verbose=verbose, shuffle=False, callbacks=callbacks)
+        if checkpoint_path:
+            model.save_weights(str(checkpoint_path))
+            report(f"Trained model saved: {checkpoint_path}")
+        del batches
 
         # get endmembers
         endmembers = model.predict_endmembers()
 
+        @tf.function(input_signature=[tf.TensorSpec((None, input_dim), tf.float32)])
+        def predict(batch):
+            return model.predict_abundances(batch)
+
         # get abundances
         abundance_maps = []
-        for scan, flat_data in zip(raman_objects, flat_spectral_data):
-            spectral_dataset = tf.data.Dataset.from_tensor_slices(flat_data).batch(batch_size)
+        for index, (scan, flat_data) in enumerate(zip(raman_objects, flat_spectral_data)):
+            report(f"Predicting abundances: file {index + 1}/{len(raman_objects)}.", 0, len(flat_data))
+            predictions = np.empty((len(flat_data), num_endmembers), dtype=np.float32)
+            last_update = time.monotonic()
+            for start in range(0, len(flat_data), inference_batch_size):
+                stop = min(start + inference_batch_size, len(flat_data))
+                predictions[start:stop] = predict(np.asarray(flat_data[start:stop], dtype=np.float32)).numpy()
+                if time.monotonic() - last_update >= 1 or stop == len(flat_data):
+                    report(f"Predicting abundances: file {index + 1}/{len(raman_objects)}, {stop:,}/{len(flat_data):,} spectra.", stop, len(flat_data), log=False)
+                    last_update = time.monotonic()
 
-            predictions = []
-            for batch in spectral_dataset:
-                batch_predictions = model.predict_abundances(batch)
-                predictions.append(batch_predictions)
+            abundances = abundance_map(scan, predictions)
 
-            # If needed, concatenate the predictions into one array
-            predictions = np.concatenate(predictions, axis=0)
-
-            abundances = predictions.reshape(list(scan.shape) + [-1])
-
-            # move channels to the last axis to comply with ramanspy unmixing
-            abundances = np.moveaxis(abundances, -1, 0)
-
-            abundance_maps.append(abundances)
+            if result_callback:
+                result_callback(index, abundances, endmembers)
+            else:
+                abundance_maps.append(abundances)
 
         if return_endmember_init:
             return abundance_maps, endmembers, endmember_init
@@ -177,95 +200,53 @@ class ConvUnmixingAE:
         return abundance_maps, endmembers
 
 
-def _as_2d_spectral_data(data):
-    data = np.asarray(data)
-    if data.ndim == 1:
-        return data.reshape(1, -1)
-    return data
+class _SpectralBatches(tf.keras.utils.Sequence):
+    """Shuffle spectra across files without allocating a combined spectral array."""
+
+    def __init__(self, arrays, batch_size, seed=None):
+        super().__init__()
+        self.arrays = arrays
+        self.batch_size = batch_size
+        self.offsets = np.cumsum([0] + [len(array) for array in arrays])
+        self.rng = np.random.default_rng(seed)
+        self.indices = np.arange(self.offsets[-1])
+        self.on_epoch_end()
+
+    def __len__(self):
+        return (len(self.indices) + self.batch_size - 1) // self.batch_size
+
+    def take(self, indices):
+        batch = np.empty((len(indices), self.arrays[0].shape[-1]), dtype=np.float32)
+        file_indices = np.searchsorted(self.offsets[1:], indices, side="right")
+        for file_index in np.unique(file_indices):
+            mask = file_indices == file_index
+            batch[mask] = self.arrays[file_index][indices[mask] - self.offsets[file_index]]
+        return batch
+
+    def __getitem__(self, index):
+        batch = self.take(self.indices[index * self.batch_size:(index + 1) * self.batch_size])
+        return batch, batch
+
+    def on_epoch_end(self):
+        self.rng.shuffle(self.indices)
 
 
-def _vca(data, n_endmembers, *, snr_input=0):
-    """
-    Copyright 2018 Adrien Lagrange
+class _TrainingProgress(tf.keras.callbacks.Callback):
+    def __init__(self, report, epochs, steps):
+        super().__init__()
+        self.report, self.epochs, self.steps = report, epochs, steps
 
-    Licensed under the Apache License, Version 2.0.
+    def on_epoch_begin(self, epoch, logs=None):
+        self.epoch = epoch
+        self.started = self.last_update = time.monotonic()
+        self.report(f"Training epoch {epoch + 1}/{self.epochs}...", 0, self.steps)
 
-    Source code available at: https://github.com/Laadr/VCA
+    def on_train_batch_end(self, batch, logs=None):
+        now = time.monotonic()
+        if now - self.last_update >= 1:
+            remaining = (now - self.started) / (batch + 1) * (self.steps - batch - 1)
+            self.report(f"Epoch {self.epoch + 1}/{self.epochs}: batch {batch + 1:,}/{self.steps:,}, loss {(logs or {}).get('loss', 0):.5g}, epoch ETA {remaining:.0f}s.", batch + 1, self.steps, log=False)
+            self.last_update = now
 
-    Changes:
-    - sp -> np;
-    - removed comments;
-    - removed semicolons at the end of lines;
-    - removed verbose option and print statements;
-    - renamed some variables;
-    - only return endmembers;
-    """
-    # Transpose data to comply with code
-    data = data.T
-
-    N = data.shape[1]
-
-    # Estimate SNR
-    # ------------
-    if snr_input == 0:
-        data_mean = np.mean(data, axis=1, keepdims=True)
-        data_centered = data - data_mean  # data with zero-mean
-        Ud = splin.svd(np.dot(data_centered, data_centered.T) / float(N))[0][:, :n_endmembers]
-        x_p = np.dot(Ud.T, data_centered)
-
-        P_y = np.sum(data ** 2) / float(N)
-        P_x = np.sum(x_p ** 2) / float(N) + np.sum(data_mean ** 2)
-        SNR = 10 * np.log10((P_x - n_endmembers / data.shape[0] * P_y) / (P_y - P_x))
-    else:
-        SNR = snr_input
-
-    SNR_th = 15 + 10 * np.log10(n_endmembers)
-
-    # Projection to n_endmembers-1 subspace if SNR < SNR_th; else, no projective projection
-    # -------------------------------------------------------------------------------------
-    if SNR < SNR_th:
-        d = n_endmembers - 1
-        if snr_input == 0:
-            Ud = Ud[:, :d]
-        else:
-            data_mean = np.mean(data, axis=1, keepdims=True)
-            data_centered = data - data_mean
-
-            Ud = splin.svd(np.dot(data_centered, data_centered.T) / float(N))[0][:, :d]  # computes the p-projection matrix
-            x_p = np.dot(Ud.T, data_centered)
-
-        Yp = np.dot(Ud, x_p[:d, :]) + data_mean
-
-        x = x_p[:d, :]
-        c = np.amax(np.sum(x ** 2, axis=0)) ** 0.5
-        y = np.vstack((x, c * np.ones((1, N))))
-    else:
-        d = n_endmembers
-        Ud = splin.svd(np.dot(data, data.T) / float(N))[0][:, :d]
-
-        x_p = np.dot(Ud.T, data)
-        Yp = np.dot(Ud, x_p[:d, :])
-
-        x = np.dot(Ud.T, data)
-        u = np.mean(x, axis=1, keepdims=True)
-        y = x / np.dot(u.T, x)
-
-    # VCA algorithm
-    # -------------
-    indice = np.zeros((n_endmembers), dtype=int)
-    A = np.zeros((n_endmembers, n_endmembers))
-    A[-1, 0] = 1
-
-    for i in range(n_endmembers):
-        w = np.random.rand(n_endmembers, 1)
-        f = w - np.dot(A, np.dot(splin.pinv(A), w))
-        f = f / splin.norm(f)
-
-        v = np.dot(f.T, y)
-
-        indice[i] = np.argmax(np.absolute(v))
-        A[:, i] = y[:, indice[i]]
-
-    Ae = Yp[:, indice]
-
-    return Ae.T
+    def on_epoch_end(self, epoch, logs=None):
+        self.report(f"Epoch {epoch + 1}/{self.epochs} complete: loss {(logs or {}).get('loss', 0):.5g}.", self.steps, self.steps)
